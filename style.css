@@ -1,0 +1,257 @@
+:root {
+	--bg: #14161a;
+	--panel: #1c1f26;
+	--panel-border: #2b2f39;
+	--text: #e8e9ec;
+	--muted: #9aa0ab;
+	--accent: #4f8cff;
+	--accent-hover: #6ea0ff;
+	--danger: #ff6b6b;
+	--ok: #4caf7d;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+}
+
+.app {
+	max-width: 1200px;
+	margin: 0 auto;
+	padding: 24px;
+}
+
+.app-header h1 {
+	margin: 0 0 4px;
+	font-size: 1.6rem;
+}
+
+.app-header p {
+	margin: 0 0 20px;
+	color: var(--muted);
+}
+
+.layout {
+	display: grid;
+	grid-template-columns: 380px 1fr;
+	gap: 20px;
+	align-items: start;
+}
+
+@media (max-width: 900px) {
+	.layout { grid-template-columns: 1fr; }
+}
+
+.panel {
+	background: var(--panel);
+	border: 1px solid var(--panel-border);
+	border-radius: 10px;
+	padding: 18px;
+}
+
+.field {
+	margin-bottom: 14px;
+}
+
+.field label {
+	display: block;
+	font-size: 0.85rem;
+	color: var(--muted);
+	margin-bottom: 4px;
+}
+
+.grid3 {
+	display: grid;
+	grid-template-columns: 1fr 1fr 1fr;
+	gap: 8px;
+}
+
+input[type="number"],
+input[type="file"],
+select {
+	width: 100%;
+	background: #10121611;
+	background-color: #10131a;
+	border: 1px solid var(--panel-border);
+	color: var(--text);
+	padding: 8px 10px;
+	border-radius: 6px;
+	font-size: 0.9rem;
+}
+
+input[type="checkbox"] {
+	margin-right: 6px;
+}
+
+.hint {
+	font-size: 0.78rem;
+	color: var(--muted);
+	margin-top: 6px;
+	line-height: 1.4;
+}
+
+details.advanced {
+	border: 1px solid var(--panel-border);
+	border-radius: 8px;
+	padding: 10px 12px;
+	margin-bottom: 16px;
+}
+
+details.advanced summary {
+	cursor: pointer;
+	font-size: 0.9rem;
+	color: var(--text);
+}
+
+button#cutButton {
+	width: 100%;
+	padding: 12px;
+	border: none;
+	border-radius: 8px;
+	background: var(--accent);
+	color: white;
+	font-size: 1rem;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background 0.15s ease;
+}
+
+button#cutButton:hover:not(:disabled) {
+	background: var(--accent-hover);
+}
+
+button#cutButton:disabled {
+	background: #2b2f39;
+	color: var(--muted);
+	cursor: not-allowed;
+}
+
+.status {
+	margin-top: 10px;
+	font-size: 0.85rem;
+	color: var(--muted);
+	min-height: 1.2em;
+}
+
+.status.error { color: var(--danger); }
+.status.ok { color: var(--ok); }
+
+.results {
+	margin-top: 16px;
+}
+
+.results .zip-btn {
+	width: 100%;
+	padding: 10px;
+	border: none;
+	border-radius: 8px;
+	background: var(--ok);
+	color: #08170f;
+	font-weight: 600;
+	cursor: pointer;
+	margin-bottom: 12px;
+}
+
+.piece-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+.piece-list li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--panel-border);
+	font-size: 0.85rem;
+}
+
+.piece-list li .swatch {
+	width: 12px;
+	height: 12px;
+	border-radius: 3px;
+	flex-shrink: 0;
+}
+
+.piece-list li .piece-name {
+	flex: 1;
+}
+
+.piece-list li a {
+	color: var(--accent);
+	text-decoration: none;
+	font-size: 0.8rem;
+}
+
+.viewer {
+	position: relative;
+	height: 640px;
+	padding: 0;
+	overflow: hidden;
+}
+
+#viewerContainer {
+	width: 100%;
+	height: 100%;
+}
+
+.view-toggle {
+	position: absolute;
+	top: 12px;
+	left: 12px;
+	z-index: 5;
+	display: flex;
+	gap: 4px;
+	background: rgba(0, 0, 0, 0.45);
+	padding: 4px;
+	border-radius: 8px;
+}
+
+.view-toggle button {
+	background: transparent;
+	border: none;
+	color: var(--muted);
+	padding: 6px 12px;
+	border-radius: 6px;
+	font-size: 0.8rem;
+	cursor: pointer;
+}
+
+.view-toggle button.active {
+	background: var(--accent);
+	color: white;
+}
+
+.plate-info {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	max-width: 45%;
+	text-align: right;
+	font-size: 0.75rem;
+	color: var(--muted);
+	background: rgba(0, 0, 0, 0.45);
+	padding: 6px 10px;
+	border-radius: 6px;
+	pointer-events: none;
+}
+
+.viewer-hint {
+	position: absolute;
+	bottom: 10px;
+	left: 14px;
+	font-size: 0.75rem;
+	color: var(--muted);
+	background: rgba(0,0,0,0.35);
+	padding: 4px 8px;
+	border-radius: 6px;
+	pointer-events: none;
+}

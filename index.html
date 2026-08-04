@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cortador de STL para impresora 3D</title>
+<link rel="stylesheet" href="./style.css" />
+
+<!--
+  Sitio 100% estático (sin build) y autocontenido: las librerías se sirven desde
+  ./vendor, así que no depende de ningún CDN externo.
+
+  Si la carpeta ./vendor no existe todavía, corré primero:  .\descargar-librerias.ps1
+  (o usá index-cdn.html, que carga todo desde CDN).
+
+  Para hostear: subí esta carpeta tal cual a GitHub Pages / Netlify / Vercel.
+-->
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/",
+    "three-mesh-bvh": "./vendor/three-mesh-bvh/index.module.js",
+    "three-bvh-csg": "./vendor/three-bvh-csg/index.module.js"
+  }
+}
+</script>
+<script src="./vendor/jszip/jszip.min.js"></script>
+</head>
+<body>
+<div class="app">
+
+  <header class="app-header">
+    <h1>Cortador de STL</h1>
+    <p>Subí un modelo, indicá el tamaño de tu impresora y generá las piezas cortadas para imprimir por partes.</p>
+  </header>
+
+  <main class="layout">
+
+    <section class="panel controls">
+
+      <div class="field">
+        <label for="fileInput">1. Archivo STL</label>
+        <input type="file" id="fileInput" accept=".stl" />
+        <div id="modelInfo" class="hint">Ningún archivo cargado todavía.</div>
+      </div>
+
+      <div class="field">
+        <label for="preset">2. Impresora</label>
+        <select id="preset">
+          <option value="custom">Personalizado...</option>
+          <option value="256,256,256">Bambu Lab A1 / P1S / P1P / X1C (256×256×256)</option>
+          <option value="180,180,180">Bambu Lab A1 mini (180×180×180)</option>
+          <option value="340,320,340">Bambu Lab H2S (340×320×340)</option>
+          <option value="300,320,325">Bambu Lab H2D — doble boquilla (300×320×325)</option>
+          <option value="325,320,325">Bambu Lab H2D — una boquilla (325×320×325)</option>
+          <option value="270,270,270">Snapmaker U1 (270×270×270)</option>
+          <option value="250,210,220">Prusa MK4 (250×210×220)</option>
+          <option value="180,180,180">Prusa Mini (180×180×180)</option>
+          <option value="220,220,250">Ender 3 (220×220×250)</option>
+          <option value="300,300,300">Ender 3 / CR-10 grande (300×300×300)</option>
+        </select>
+        <div class="hint">La H2D tiene dos volúmenes según cuántas boquillas use el trabajo: con las dos activas se pierden 25 mm por lado en X.</div>
+      </div>
+
+      <div class="field grid3">
+        <div>
+          <label for="bedX">Cama X (mm)</label>
+          <input type="number" id="bedX" value="256" min="10" />
+        </div>
+        <div>
+          <label for="bedY">Cama Y (mm)</label>
+          <input type="number" id="bedY" value="256" min="10" />
+        </div>
+        <div>
+          <label for="bedZ">Cama Z (mm)</label>
+          <input type="number" id="bedZ" value="256" min="10" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="margin">Margen de seguridad por pieza (mm)</label>
+        <input type="number" id="margin" value="3" min="0" step="0.5" />
+      </div>
+
+      <div id="gridPreview" class="hint"></div>
+
+      <details class="advanced">
+        <summary>Conectores (espigas) entre piezas</summary>
+
+        <div class="field">
+          <label><input type="checkbox" id="addPegs" checked /> Agregar espigas sueltas + agujeros</label>
+          <div class="hint">Se perfora un agujero con holgura en <strong>ambas</strong> caras a unir, y la espiga se genera como pieza suelta que se imprime aparte y se inserta al ensamblar. Conviene pegar con cianoacrilato o epoxi.</div>
+        </div>
+
+        <div class="field grid3">
+          <div>
+            <label for="pegDiameter">Diámetro (mm)</label>
+            <input type="number" id="pegDiameter" value="10" min="2" step="0.5" />
+          </div>
+          <div>
+            <label for="pegLength">Largo total (mm)</label>
+            <input type="number" id="pegLength" value="24" min="4" step="1" />
+          </div>
+          <div>
+            <label for="pegMaxPerFace">Máx. por cara</label>
+            <input type="number" id="pegMaxPerFace" value="3" min="1" max="8" step="1" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="pegClearance">Holgura del agujero (mm, por lado)</label>
+          <input type="number" id="pegClearance" value="0.2" min="0" step="0.05" />
+          <div class="hint">0.15–0.25 mm suele dar un encastre firme. Si te queda muy apretado, subila.</div>
+        </div>
+      </details>
+
+      <button id="cutButton" disabled>3. Cortar modelo</button>
+      <div id="status" class="status"></div>
+
+      <div id="results" class="results"></div>
+    </section>
+
+    <section class="panel viewer">
+      <div id="viewToggle" class="view-toggle" style="display:none">
+        <button id="viewAssembled" type="button">Ensamblado</button>
+        <button id="viewPlates" type="button" class="active">En camas</button>
+      </div>
+      <div id="viewerContainer"></div>
+      <div id="plateInfo" class="plate-info"></div>
+      <div class="viewer-hint">Arrastrá para rotar · rueda para zoom</div>
+    </section>
+
+  </main>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
