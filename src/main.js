@@ -7,6 +7,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { planGrid, cutModel } from './cutter.js';
 import { packPieces } from './layout.js';
+import { MAX_PLANE_SHIFT } from './geometryMath.js';
 import { build3MF, downloadBlob, exportGeometryOf } from './threemf.js';
 
 // ---------- referencias UI ----------
@@ -26,6 +27,12 @@ const btnAssembled = document.getElementById('viewAssembled');
 const btnPlates = document.getElementById('viewPlates');
 const plateInfo = document.getElementById('plateInfo');
 
+const planesPanel = document.getElementById('planesPanel');
+const planesList = document.getElementById('planesList');
+const resetPlanesBtn = document.getElementById('resetPlanes');
+const resetRotBtn = document.getElementById('resetRot');
+const rotList = document.getElementById('rotList');
+
 const addPegsEl = document.getElementById('addPegs');
 const pegDiameterEl = document.getElementById('pegDiameter');
 const pegLengthEl = document.getElementById('pegLength');
@@ -38,6 +45,46 @@ let currentFileName = 'modelo';
 let lastPieces = [];
 let pieceColors = [];
 let currentView = 'assembled';
+
+// Desplazamiento de cada plano de corte interior, en [-1, 1] (0 = equidistante).
+let planeOffsets = { x: [], y: [], z: [] };
+// Inclinación de la grilla de corte, en grados sobre cada eje.
+let gridRotation = { x: 0, y: 0, z: 0 };
+
+// Estado del preview de planos y de su arrastre con el mouse.
+let planeMeshes = [];
+let planeGroupQuat = new THREE.Quaternion();
+let currentPlan = null;
+let dragState = null;
+let planeControls = { x: [], y: [], z: [] };
+
+/**
+ * La rotación de la grilla se implementa rotando el MODELO y cortando alineado a
+ * los ejes, que es geométricamente lo mismo y no toca el motor de corte. Después
+ * las piezas se rotan de vuelta con la inversa, así todo queda en el sistema de
+ * coordenadas original del STL.
+ */
+function gridQuaternion() {
+	const rad = Math.PI / 180;
+	const e = new THREE.Euler(
+		gridRotation.x * rad,
+		gridRotation.y * rad,
+		gridRotation.z * rad,
+		'XYZ'
+	);
+	return new THREE.Quaternion().setFromEuler(e);
+}
+
+function hasRotation() {
+	return gridRotation.x !== 0 || gridRotation.y !== 0 || gridRotation.z !== 0;
+}
+
+/** El modelo en el sistema en el que se corta (rotado si el usuario giró la grilla). */
+function workingGeometry() {
+	const g = currentGeometry.clone();
+	if (hasRotation()) g.applyQuaternion(gridQuaternion());
+	return g;
+}
 
 // ---------- three.js viewer ----------
 const container = document.getElementById('viewerContainer');
@@ -151,6 +198,252 @@ function showOriginalModel(geometry) {
 	frameCameraToObject(modelGroup);
 }
 
+/**
+ * Dibuja los planos de corte como rectángulos translúcidos sobre el modelo.
+ * Es un preview barato: no ejecuta CSG, solo muestra dónde va a cortar, así se
+ * puede mover un plano y ver el efecto al instante.
+ */
+function drawCutPlanes(plan) {
+	clearGroup(helperGroup);
+	if (!plan) return;
+
+	const { n, boundaries, minP, maxP } = plan;
+	// Los planos se calculan en el sistema rotado; para superponerlos sobre el
+	// modelo (que se muestra sin rotar) hay que aplicarles la rotación inversa.
+	const group = new THREE.Group();
+	if (hasRotation()) group.quaternion.copy(gridQuaternion().clone().invert());
+
+	const faceMat = new THREE.MeshBasicMaterial({
+		color: 0xff9d4f, transparent: true, opacity: 0.18,
+		side: THREE.DoubleSide, depthWrite: false,
+	});
+	const edgeMat = new THREE.LineBasicMaterial({ color: 0xff9d4f, transparent: true, opacity: 0.7 });
+
+	planeMeshes = [];
+
+	const addPlane = (axis, pos, idx) => {
+		const w = maxP.x - minP.x, d = maxP.y - minP.y, h = maxP.z - minP.z;
+		let geo, corners;
+		if (axis === 'x') {
+			// OJO con el orden: rotateY(90°) manda el ANCHO del PlaneGeometry al eje Z
+			// y el ALTO al eje Y. Por eso va (h, d) y no (d, h); al revés el rectángulo
+			// sale con las proporciones cambiadas y el plano parece estar torcido.
+			geo = new THREE.PlaneGeometry(h, d);
+			geo.rotateY(Math.PI / 2);
+			geo.translate(pos, (minP.y + maxP.y) / 2, (minP.z + maxP.z) / 2);
+			corners = [
+				[pos, minP.y, minP.z], [pos, maxP.y, minP.z],
+				[pos, maxP.y, maxP.z], [pos, minP.y, maxP.z],
+			];
+		} else if (axis === 'y') {
+			geo = new THREE.PlaneGeometry(w, h);
+			geo.rotateX(Math.PI / 2);
+			geo.translate((minP.x + maxP.x) / 2, pos, (minP.z + maxP.z) / 2);
+			corners = [
+				[minP.x, pos, minP.z], [maxP.x, pos, minP.z],
+				[maxP.x, pos, maxP.z], [minP.x, pos, maxP.z],
+			];
+		} else {
+			geo = new THREE.PlaneGeometry(w, d);
+			geo.translate((minP.x + maxP.x) / 2, (minP.y + maxP.y) / 2, pos);
+			corners = [
+				[minP.x, minP.y, pos], [maxP.x, minP.y, pos],
+				[maxP.x, maxP.y, pos], [minP.x, maxP.y, pos],
+			];
+		}
+		const mesh = new THREE.Mesh(geo, faceMat);
+		mesh.userData.plane = { axis, idx };
+		group.add(mesh);
+		planeMeshes.push(mesh);
+
+		group.add(new THREE.LineLoop(
+			new THREE.BufferGeometry().setFromPoints(corners.map((c) => new THREE.Vector3(...c))),
+			edgeMat
+		));
+	};
+
+	for (let i = 1; i < n.x; i++) addPlane('x', boundaries.x[i], i - 1);
+	for (let j = 1; j < n.y; j++) addPlane('y', boundaries.y[j], j - 1);
+	for (let k = 1; k < n.z; k++) addPlane('z', boundaries.z[k], k - 1);
+
+	helperGroup.add(group);
+
+	// Datos que necesita el arrastre con el mouse.
+	planeGroupQuat = group.quaternion.clone();
+	currentPlan = plan;
+	scene.updateMatrixWorld(true);
+}
+
+// ---------- arrastrar los planos con el mouse ----------
+
+/**
+ * Parámetro t del punto de la recta `A + t·u` más cercano a la semirrecta `B + s·v`.
+ * Se usa para traducir el movimiento del mouse en un desplazamiento del plano a lo
+ * largo de su normal: la recta es el eje de corte y la semirrecta, el rayo de la cámara.
+ * Devuelve null si son casi paralelos (ahí el gesto es ambiguo y conviene ignorarlo).
+ */
+function closestTOnLineToRay(A, u, B, v) {
+	const w0 = new THREE.Vector3().subVectors(A, B);
+	const a = u.dot(u);
+	const b = u.dot(v);
+	const c = v.dot(v);
+	const d = u.dot(w0);
+	const e = v.dot(w0);
+	const denom = a * c - b * b;
+	if (Math.abs(denom) < 1e-9) return null;
+	return (b * e - c * d) / denom;
+}
+
+const dragRaycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+
+function pointerToNDC(event) {
+	const rect = renderer.domElement.getBoundingClientRect();
+	pointerNDC.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+	pointerNDC.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+	return pointerNDC;
+}
+
+function planeUnderPointer(event) {
+	if (!planeMeshes.length) return null;
+	dragRaycaster.setFromCamera(pointerToNDC(event), camera);
+	const hits = dragRaycaster.intersectObjects(planeMeshes, false);
+	return hits.length ? hits[0] : null;
+}
+
+/** Normal del plano en coordenadas del mundo (la grilla puede estar inclinada). */
+function planeNormalWorld(axis) {
+	const base = axis === 'x' ? new THREE.Vector3(1, 0, 0)
+		: axis === 'y' ? new THREE.Vector3(0, 1, 0)
+			: new THREE.Vector3(0, 0, 1);
+	return base.applyQuaternion(planeGroupQuat).normalize();
+}
+
+// El listener va en el CONTENEDOR y en fase de captura, no en el canvas: así corre
+// antes que el de OrbitControls y puedo cortarle el evento con stopPropagation.
+// Si lo pusiera en el canvas, OrbitControls ya habría arrancado su rotación y
+// quedaría a medio camino al deshabilitarlo.
+container.addEventListener('pointerdown', (event) => {
+	const hit = planeUnderPointer(event);
+	if (!hit) return;
+
+	event.stopPropagation();
+
+	const { axis, idx } = hit.object.userData.plane;
+	const n = currentPlan.n[axis];
+	const slice = (currentPlan.maxP[axis] - currentPlan.minP[axis]) / n;
+	const normal = planeNormalWorld(axis);
+
+	const t0 = closestTOnLineToRay(hit.point, normal, dragRaycaster.ray.origin, dragRaycaster.ray.direction);
+	if (t0 === null) return;
+
+	dragState = {
+		axis, idx, slice, normal,
+		anchor: hit.point.clone(),
+		t0,
+		startOffset: planeOffsets[axis][idx] || 0,
+	};
+
+	controls.enabled = false; // que no rote la cámara mientras arrastro
+	try { renderer.domElement.setPointerCapture(event.pointerId); } catch (e) { /* sin captura, igual funciona */ }
+	renderer.domElement.style.cursor = 'grabbing';
+	event.preventDefault();
+}, true);
+
+renderer.domElement.addEventListener('pointermove', (event) => {
+	if (!dragState) {
+		// Solo feedback de cursor cuando el mouse pasa por encima de un plano.
+		renderer.domElement.style.cursor = planeUnderPointer(event) ? 'grab' : '';
+		return;
+	}
+
+	dragRaycaster.setFromCamera(pointerToNDC(event), camera);
+	const t = closestTOnLineToRay(
+		dragState.anchor, dragState.normal,
+		dragRaycaster.ray.origin, dragRaycaster.ray.direction
+	);
+	if (t === null) return;
+
+	const deltaMm = t - dragState.t0;
+	const offset = dragState.startOffset + deltaMm / (MAX_PLANE_SHIFT * dragState.slice);
+	const clamped = Math.max(-1, Math.min(1, offset));
+
+	planeOffsets[dragState.axis][dragState.idx] = clamped;
+	syncPlaneSlider(dragState.axis, dragState.idx, clamped);
+	updateGridPreview();
+});
+
+function endDrag(event) {
+	if (!dragState) return;
+	dragState = null;
+	controls.enabled = true;
+	renderer.domElement.style.cursor = '';
+	if (event && event.pointerId !== undefined) {
+		try { renderer.domElement.releasePointerCapture(event.pointerId); } catch (e) { /* ya liberado */ }
+	}
+}
+
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
+
+/** Mantiene el slider en sintonía cuando el plano se movió arrastrando. */
+function syncPlaneSlider(axis, idx, offset) {
+	const ctrl = planeControls[axis] && planeControls[axis][idx];
+	if (!ctrl) return;
+	const pct = Math.round(offset * 100);
+	ctrl.slider.value = String(pct);
+	ctrl.value.textContent = `${pct}%`;
+}
+
+/** (Re)construye los sliders, uno por plano interior. */
+function buildPlaneSliders(n) {
+	const signature = `${n.x},${n.y},${n.z}`;
+	if (planesList.dataset.signature === signature) return; // misma grilla, no hace falta
+	planesList.dataset.signature = signature;
+	planesList.innerHTML = '';
+
+	planeOffsets = { x: [], y: [], z: [] };
+	planeControls = { x: [], y: [], z: [] };
+	const total = (n.x - 1) + (n.y - 1) + (n.z - 1);
+	planesPanel.style.display = total > 0 ? '' : 'none';
+	if (total === 0) return;
+
+	for (const axis of ['x', 'y', 'z']) {
+		const count = n[axis];
+		for (let idx = 0; idx < count - 1; idx++) {
+			planeOffsets[axis].push(0);
+
+			const row = document.createElement('div');
+			row.className = 'plane-row';
+
+			const label = document.createElement('span');
+			label.textContent = count > 2 ? `${axis.toUpperCase()} · ${idx + 1}` : axis.toUpperCase();
+			row.appendChild(label);
+
+			const slider = document.createElement('input');
+			slider.type = 'range';
+			slider.min = '-100';
+			slider.max = '100';
+			slider.value = '0';
+			row.appendChild(slider);
+
+			const value = document.createElement('span');
+			value.className = 'plane-value';
+			value.textContent = '0%';
+			row.appendChild(value);
+
+			slider.addEventListener('input', () => {
+				planeOffsets[axis][idx] = Number(slider.value) / 100;
+				value.textContent = `${slider.value}%`;
+				onSettingChanged();
+			});
+
+			planeControls[axis].push({ slider, value });
+			planesList.appendChild(row);
+		}
+	}
+}
+
 /** Vista 1: piezas en su posición original, ensambladas. */
 function showAssembled() {
 	clearGroup(modelGroup);
@@ -255,16 +548,22 @@ function currentMargin() {
 function updateGridPreview() {
 	if (!currentGeometry) { gridPreview.textContent = ''; return; }
 	try {
-		const { size, n } = planGrid(currentGeometry.clone(), currentBed(), currentMargin());
+		const plan = planGrid(workingGeometry(), currentBed(), currentMargin(), planeOffsets);
+		const { size, n } = plan;
 		const total = n.x * n.y * n.z;
+
 		if (total === 1) {
 			gridPreview.textContent = `El modelo (${fmt(size.x)}×${fmt(size.y)}×${fmt(size.z)} mm) entra entero, sin necesidad de cortar.`;
 		} else {
-			gridPreview.textContent = `Modelo ${fmt(size.x)}×${fmt(size.y)}×${fmt(size.z)} mm → se va a cortar en ${n.x}×${n.y}×${n.z} = ${total} piezas.`;
+			gridPreview.textContent = `Modelo ${fmt(size.x)}×${fmt(size.y)}×${fmt(size.z)} mm → se corta en ${n.x}×${n.y}×${n.z} = hasta ${total} piezas.`;
 		}
 		if (total > 150) {
 			gridPreview.textContent += ' Advertencia: son muchas piezas, el corte puede tardar bastante.';
 		}
+
+		buildPlaneSliders(n);
+		// Los planos solo tienen sentido mientras se está configurando el corte.
+		if (!lastPieces.length) drawCutPlanes(total > 1 ? plan : null);
 	} catch (e) {
 		gridPreview.textContent = '';
 	}
@@ -284,6 +583,8 @@ fileInput.addEventListener('change', async (e) => {
 	lastPieces = [];
 	viewToggle.style.display = 'none';
 	plateInfo.textContent = '';
+	gridRotation = { x: 0, y: 0, z: 0 };
+	planesList.dataset.signature = '';
 
 	try {
 		const buffer = await file.arrayBuffer();
@@ -317,13 +618,87 @@ preset.addEventListener('change', () => {
 	bedXEl.value = x;
 	bedYEl.value = y;
 	bedZEl.value = z;
-	updateGridPreview();
+	onSettingChanged();
 });
 
-[bedXEl, bedYEl, bedZEl, marginEl].forEach((el) => el.addEventListener('input', updateGridPreview));
+[bedXEl, bedYEl, bedZEl, marginEl].forEach((el) => el.addEventListener('input', onSettingChanged));
 
 btnAssembled.addEventListener('click', () => { currentView = 'assembled'; refreshView(); });
 btnPlates.addEventListener('click', () => { currentView = 'plates'; refreshView(); });
+
+/** Vuelve a la vista de configuración (modelo entero + planos) tras cambiar un parámetro. */
+function backToSetup() {
+	if (!currentGeometry) return;
+	lastPieces = [];
+	viewToggle.style.display = 'none';
+	plateInfo.textContent = '';
+	resultsEl.innerHTML = '';
+	showOriginalModel(currentGeometry);
+	updateGridPreview();
+}
+
+/**
+ * Cualquier cambio de configuración invalida el corte anterior: si ya había piezas,
+ * se vuelve a la vista de configuración en vez de dejar en pantalla un resultado
+ * que ya no corresponde a los parámetros actuales.
+ */
+function onSettingChanged() {
+	if (lastPieces.length) backToSetup();
+	else updateGridPreview();
+}
+
+resetPlanesBtn.addEventListener('click', () => {
+	planesList.querySelectorAll('input[type="range"]').forEach((s) => { s.value = '0'; });
+	planesList.querySelectorAll('.plane-value').forEach((v) => { v.textContent = '0%'; });
+	for (const axis of ['x', 'y', 'z']) planeOffsets[axis] = planeOffsets[axis].map(() => 0);
+	onSettingChanged();
+});
+
+// --- sliders de inclinación de la grilla ---
+const rotSliders = {};
+for (const axis of ['x', 'y', 'z']) {
+	const row = document.createElement('div');
+	row.className = 'plane-row';
+
+	const label = document.createElement('span');
+	label.textContent = axis.toUpperCase();
+	row.appendChild(label);
+
+	const slider = document.createElement('input');
+	slider.type = 'range';
+	slider.min = '-90';
+	slider.max = '90';
+	slider.step = '1';
+	slider.value = '0';
+	row.appendChild(slider);
+
+	const value = document.createElement('span');
+	value.className = 'plane-value';
+	value.textContent = '0°';
+	row.appendChild(value);
+
+	slider.addEventListener('input', () => {
+		gridRotation[axis] = Number(slider.value);
+		value.textContent = `${slider.value}°`;
+		// Al inclinar cambia el bounding box, y con él cuántas piezas hacen falta:
+		// hay que dejar que se reconstruyan los sliders de planos.
+		planesList.dataset.signature = '';
+		onSettingChanged();
+	});
+
+	rotSliders[axis] = { slider, value };
+	rotList.appendChild(row);
+}
+
+resetRotBtn.addEventListener('click', () => {
+	gridRotation = { x: 0, y: 0, z: 0 };
+	for (const axis of ['x', 'y', 'z']) {
+		rotSliders[axis].slider.value = '0';
+		rotSliders[axis].value.textContent = '0°';
+	}
+	planesList.dataset.signature = '';
+	onSettingChanged();
+});
 
 // ---------- corte ----------
 cutButton.addEventListener('click', async () => {
@@ -340,13 +715,24 @@ cutButton.addEventListener('click', async () => {
 		pegLength: parseFloat(pegLengthEl.value) || 24,
 		pegClearance: parseFloat(pegClearanceEl.value) || 0.2,
 		pegMaxPerFace: parseInt(pegMaxPerFaceEl.value, 10) || 3,
+		planeOffsets,
 	};
 
 	try {
-		const geometryForCut = currentGeometry.clone();
-		const pieces = await cutModel(geometryForCut, options, ({ stage, done, total }) => {
+		const pieces = await cutModel(workingGeometry(), options, ({ stage, done, total }) => {
 			setStatus(`${stage}... ${done}/${total}`, null);
 		});
+
+		// Se cortó en el sistema rotado: hay que devolver las piezas al sistema
+		// original del STL para que la vista "Ensamblado" tenga sentido.
+		if (hasRotation()) {
+			const inverse = gridQuaternion().clone().invert();
+			for (const p of pieces) {
+				p.geometry.applyQuaternion(inverse);
+				p.geometry.computeBoundingBox();
+				p.geometry.boundingBox.getSize(p.size);
+			}
+		}
 
 		lastPieces = pieces;
 		const parts = pieces.filter((p) => p.kind !== 'dowel');
@@ -356,10 +742,16 @@ cutButton.addEventListener('click', async () => {
 		);
 
 		const dowelCount = pieces.length - parts.length;
-		setStatus(
-			`Listo: ${parts.length} pieza(s)` + (dowelCount ? ` + ${dowelCount} espiga(s).` : '.'),
-			'ok'
-		);
+		let msg = `Listo: ${parts.length} pieza(s)` + (dowelCount ? ` + ${dowelCount} espiga(s).` : '.');
+
+		const info = pieces.fragmentInfo;
+		if (info && info.merged) {
+			msg += ` Se fusionaron ${info.merged} fragmento(s) con su pieza vecina.`;
+		}
+		if (info && info.kept) {
+			msg += ` ${info.kept} fragmento(s) quedaron sueltos porque al fusionarlos la pieza no entraba en la cama; probá mover el plano de corte cercano.`;
+		}
+		setStatus(msg, 'ok');
 		viewToggle.style.display = pieces.length > 1 ? 'flex' : 'none';
 		currentView = 'plates';
 		refreshView();

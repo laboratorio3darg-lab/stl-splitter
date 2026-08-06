@@ -4,10 +4,10 @@
 // internos para que las piezas encastren al reensamblar (estilo "Plug" de PrusaSlicer).
 
 import * as THREE from 'three';
-import { Evaluator, Brush, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
+import { Evaluator, Brush, ADDITION, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { computeGrid, computeBoundaries, candidateGrid, selectSpread } from './geometryMath.js';
+import { computeGrid, shiftedBoundaries, candidateGrid, selectSpread } from './geometryMath.js';
 
 // Holgura axial en el fondo de cada barreno: la espiga nunca debe "hacer tope"
 // contra el fondo antes de que las dos caras se toquen.
@@ -69,12 +69,16 @@ function mergedBrush(geometries) {
 	return brush;
 }
 
-// Volumen mínimo (mm³) para considerar una celda de la grilla una pieza real.
-// Los cortes en caja contra una superficie biselada/curva a veces generan
-// esquirlas casi planas de volumen ~0 (artefactos de la intersección); sin este
-// filtro esas esquirlas quedaban como "piezas" sueltas y podían terminar con una
-// espiga pegada, mostrándose como un cilindro flotando separado del cuerpo real.
-const MIN_PIECE_VOLUME_MM3 = 2;
+// Umbral para considerar que una celda no tiene NADA (ruido numérico del CSG).
+// Es a propósito microscópico: todo lo que tenga volumen real se conserva y, si
+// es muy chico, se fusiona con la pieza vecina en vez de descartarse. Descartar
+// perdería material del modelo sin avisar.
+const EMPTY_VOLUME_MM3 = 1e-3;
+
+// Una celda cuyo volumen sea menor a esta fracción de la celda más grande se
+// considera un fragmento: una lengüeta o esquirla que no tiene sentido imprimir
+// suelta, porque la grilla divide el bounding box y el modelo no lo llena.
+const FRAGMENT_RATIO = 0.12;
 
 // Volumen aproximado de una malla cerrada mediante la suma de tetraedros con signo.
 function approxVolume(geometry) {
@@ -100,19 +104,124 @@ function approxVolume(geometry) {
 	return vol;
 }
 
-function hasVolume(geometry) {
-	if (!geometry.attributes.position || geometry.attributes.position.count < 3) return false;
-	return Math.abs(approxVolume(geometry)) > MIN_PIECE_VOLUME_MM3;
+function cellVolume(geometry) {
+	if (!geometry.attributes.position || geometry.attributes.position.count < 3) return 0;
+	return Math.abs(approxVolume(geometry));
 }
 
-/** Calcula cuántas piezas hacen falta, sin cortar todavía (para preview en vivo en la UI). */
-export function planGrid(geometry, bed, margin) {
+/**
+ * Fusiona los fragmentos (celdas con muy poco volumen) con una pieza vecina, para
+ * que no queden lengüetas sueltas imposibles de imprimir y encastrar.
+ *
+ * Se procesan de menor a mayor, y solo se fusiona si la pieza resultante SIGUE
+ * entrando en la cama: si no, el fragmento se deja como estaba (mejor una pieza
+ * fea que una que no se puede imprimir).
+ *
+ * @returns {{merged:number, kept:number}} cuántos se fusionaron y cuántos no
+ */
+async function mergeFragments(grid, n, bed, margin, onProgress) {
+	const volumes = new Map();
+	let largest = 0;
+
+	for (let i = 0; i < n.x; i++)
+		for (let j = 0; j < n.y; j++)
+			for (let k = 0; k < n.z; k++) {
+				const brush = grid[i][j][k];
+				if (!brush) continue;
+				const v = cellVolume(brush.geometry);
+				volumes.set(`${i},${j},${k}`, v);
+				if (v > largest) largest = v;
+			}
+
+	const threshold = largest * FRAGMENT_RATIO;
+	const fragments = [...volumes.entries()]
+		.filter(([, v]) => v < threshold)
+		.sort((a, b) => a[1] - b[1])
+		.map(([key]) => key.split(',').map(Number));
+
+	const limit = {
+		x: Math.max(1, bed.x - margin),
+		y: Math.max(1, bed.y - margin),
+		z: Math.max(1, bed.z - margin),
+	};
+
+	let merged = 0;
+	let kept = 0;
+
+	for (const [i, j, k] of fragments) {
+		const brush = grid[i][j][k];
+		if (!brush) continue; // ya se lo llevó otra fusión
+
+		const neighbours = [
+			[i - 1, j, k], [i + 1, j, k],
+			[i, j - 1, k], [i, j + 1, k],
+			[i, j, k - 1], [i, j, k + 1],
+		].filter(([a, b, c]) =>
+			a >= 0 && a < n.x && b >= 0 && b < n.y && c >= 0 && c < n.z && grid[a][b][c]
+		);
+
+		// Se prueba primero con el vecino más grande: es el que más probablemente
+		// comparta una cara real con el fragmento.
+		neighbours.sort((p, q) =>
+			(volumes.get(q.join(',')) || 0) - (volumes.get(p.join(',')) || 0)
+		);
+
+		let done = false;
+		for (const [a, b, c] of neighbours) {
+			const union = evaluator.evaluate(grid[a][b][c], brush, ADDITION);
+			union.geometry.computeBoundingBox();
+			const size = new THREE.Vector3();
+			union.geometry.boundingBox.getSize(size);
+
+			if (size.x > limit.x || size.y > limit.y || size.z > limit.z) continue;
+
+			grid[a][b][c] = union;
+			grid[i][j][k] = null;
+			volumes.set(`${a},${b},${c}`,
+				(volumes.get(`${a},${b},${c}`) || 0) + (volumes.get(`${i},${j},${k}`) || 0));
+			volumes.delete(`${i},${j},${k}`);
+			merged++;
+			done = true;
+			break;
+		}
+
+		if (!done) kept++;
+		if (onProgress) onProgress({ stage: 'Fusionando fragmentos', done: merged + kept, total: fragments.length });
+		await yieldToUI();
+	}
+
+	return { merged, kept };
+}
+
+// El bbox de corte se agranda un poco para que las caras exteriores de la grilla
+// queden estrictamente afuera de la superficie del modelo (evita artefactos de
+// coplanaridad en el CSG).
+const BBOX_PAD = 0.5;
+
+/**
+ * Calcula la grilla de corte sin cortar todavía: cuántas piezas hacen falta y
+ * dónde cae cada plano. La UI lo usa para el preview en vivo, y cutModel lo
+ * reutiliza para no duplicar el cálculo.
+ * @param {{x:number[],y:number[],z:number[]}} [planeOffsets]  desplazamiento de
+ *        cada plano interior, en [-1, 1] (0 = equidistante).
+ */
+export function planGrid(geometry, bed, margin, planeOffsets) {
 	geometry.computeBoundingBox();
 	const bbox = geometry.boundingBox.clone();
 	const size = new THREE.Vector3();
 	bbox.getSize(size);
 	const { n, usable } = computeGrid({ x: size.x, y: size.y, z: size.z }, bed, margin);
-	return { bbox, size, n, usable };
+
+	const minP = bbox.min.clone().addScalar(-BBOX_PAD);
+	const maxP = bbox.max.clone().addScalar(BBOX_PAD);
+
+	const boundaries = {
+		x: shiftedBoundaries(minP.x, maxP.x, n.x, planeOffsets?.x),
+		y: shiftedBoundaries(minP.y, maxP.y, n.y, planeOffsets?.y),
+		z: shiftedBoundaries(minP.z, maxP.z, n.z, planeOffsets?.z),
+	};
+
+	return { bbox, size, n, usable, boundaries, minP, maxP };
 }
 
 // Tres direcciones arbitrarias, ninguna alineada a los ejes de corte, para evitar
@@ -189,7 +298,7 @@ function inPlaneBasis(axisKey) {
  * @returns {Promise<Array<{kind:string,geometry:THREE.BufferGeometry,size:THREE.Vector3}>>}
  */
 export async function cutModel(geometry, options, onProgress) {
-	const { bbox, size, n } = planGrid(geometry, options.bed, options.margin);
+	const { n, boundaries } = planGrid(geometry, options.bed, options.margin, options.planeOffsets);
 
 	if (n.x === 1 && n.y === 1 && n.z === 1) {
 		const g = geometry.clone();
@@ -199,15 +308,9 @@ export async function cutModel(geometry, options, onProgress) {
 		return [{ kind: 'part', i: 0, j: 0, k: 0, geometry: g, size: s }];
 	}
 
-	// Se agranda levemente el bbox exterior para que las caras de corte externas
-	// queden estrictamente afuera de la superficie del modelo (evita artefactos de coplanaridad).
-	const pad = 0.5;
-	const minP = bbox.min.clone().addScalar(-pad);
-	const maxP = bbox.max.clone().addScalar(pad);
-
-	const xB = computeBoundaries(minP.x, maxP.x, n.x);
-	const yB = computeBoundaries(minP.y, maxP.y, n.y);
-	const zB = computeBoundaries(minP.z, maxP.z, n.z);
+	const xB = boundaries.x;
+	const yB = boundaries.y;
+	const zB = boundaries.z;
 
 	const modelBrush = new Brush(geometry);
 	modelBrush.updateMatrixWorld();
@@ -227,13 +330,19 @@ export async function cutModel(geometry, options, onProgress) {
 					new THREE.Vector3(xB[i + 1], yB[j + 1], zB[k + 1])
 				);
 				const result = evaluator.evaluate(modelBrush, cellBrush, INTERSECTION);
-				grid[i][j][k] = hasVolume(result.geometry) ? result : null;
+				// Solo se descarta lo que está realmente vacío (ruido del CSG).
+				// Lo chico pero real se conserva y después se fusiona con un vecino.
+				grid[i][j][k] = cellVolume(result.geometry) > EMPTY_VOLUME_MM3 ? result : null;
 				done++;
 				if (onProgress) onProgress({ stage: 'Cortando piezas', done, total: totalCells });
 				await yieldToUI();
 			}
 		}
 	}
+
+	// Las lengüetas y esquirlas se absorben ANTES de calcular conectores: así no se
+	// intenta poner una espiga en una unión que ya dejó de existir.
+	const fragmentInfo = await mergeFragments(grid, n, options.bed, options.margin, onProgress);
 
 	let dowels = [];
 	if (options.addPegs) {
@@ -267,6 +376,7 @@ export async function cutModel(geometry, options, onProgress) {
 
 	// Las espigas van al final de la lista, como piezas sueltas para imprimir aparte.
 	pieces.push(...dowels);
+	pieces.fragmentInfo = fragmentInfo;
 	return pieces;
 }
 

@@ -85,6 +85,21 @@
 
       <div id="gridPreview" class="hint"></div>
 
+      <details id="planesPanel" class="advanced" style="display:none">
+        <summary>Ajustar planos de corte</summary>
+
+        <div class="hint"><strong>Arrastrá un plano naranja</strong> directamente sobre el modelo para moverlo, o usá los sliders.</div>
+        <div id="planesList"></div>
+        <button id="resetPlanes" type="button" class="mini-btn">Volver a equidistantes</button>
+
+        <div class="field" style="margin-top:16px">
+          <label>Inclinación de los planos (grados)</label>
+          <div id="rotList"></div>
+          <button id="resetRot" type="button" class="mini-btn">Sin inclinación</button>
+          <div class="hint">Inclina toda la grilla de corte. Sirve cuando el corte natural de la pieza no es paralelo a ningún eje.</div>
+        </div>
+      </details>
+
       <details class="advanced">
         <summary>Conectores (espigas) entre piezas</summary>
 

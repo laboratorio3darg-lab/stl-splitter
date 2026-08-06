@@ -203,6 +203,61 @@ button#cutButton:disabled {
 	height: 100%;
 }
 
+.plane-row {
+	display: grid;
+	grid-template-columns: 62px 1fr 46px;
+	align-items: center;
+	gap: 8px;
+	margin: 8px 0;
+	font-size: 0.78rem;
+	color: var(--muted);
+}
+
+.plane-row input[type="range"] {
+	width: 100%;
+	accent-color: var(--accent);
+}
+
+.plane-row .plane-value {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.mini-btn {
+	background: transparent;
+	border: 1px solid var(--panel-border);
+	color: var(--muted);
+	padding: 6px 10px;
+	border-radius: 6px;
+	font-size: 0.78rem;
+	cursor: pointer;
+}
+
+.mini-btn:hover {
+	color: var(--text);
+}
+
+.rot-buttons {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.rot-buttons button {
+	background: transparent;
+	border: 1px solid var(--panel-border);
+	color: var(--muted);
+	padding: 6px 12px;
+	border-radius: 6px;
+	font-size: 0.78rem;
+	cursor: pointer;
+}
+
+.rot-buttons button:hover {
+	color: var(--text);
+	border-color: var(--accent);
+}
+
 .view-toggle {
 	position: absolute;
 	top: 12px;

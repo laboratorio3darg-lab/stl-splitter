@@ -72,6 +72,11 @@ carpeta el sitio publicado no va a levantar.
    falta por eje (`Math.ceil`).
 3. **Corte**: cada celda de la grilla se obtiene con una intersección booleana (CSG,
    vía `three-bvh-csg`) entre el modelo y una caja del tamaño de esa celda.
+4. **Fusión de fragmentos**: como la grilla divide el *bounding box* y el modelo no
+   lo llena (pensá en una pieza en codo), hay celdas que capturan solo una lengüeta
+   fina. Esas se fusionan automáticamente con la pieza vecina más grande, siempre
+   que el resultado siga entrando en la cama. Nada se descarta: el material del
+   modelo se conserva íntegro.
 4. **Conectores** (opcional): en cada cara de corte interna se generan candidatos a
    espiga en una grilla 2D. Para cada candidato se verifican 7 puntos por raycast
    (las dos puntas del cilindro y cuatro puntos radiales), y solo se acepta si **todos**
@@ -102,6 +107,25 @@ El archivo **no** incluye `project_settings.config`, es decir, no impone un perf
 impresión: se abre con el perfil que tengas seleccionado en tu slicer. Eso es a
 propósito, porque el tamaño de cama lo elegís vos en la web y no tiene por qué
 coincidir con un perfil concreto.
+
+## Ajustar los planos de corte
+
+Por defecto los planos caen equidistantes. Si uno cae mal (deja una pieza muy fina o
+parte un detalle importante), en **Ajustar planos de corte** hay un slider por plano
+que lo corre hasta ±40% del ancho de una rebanada. Ese tope no es arbitrario: garantiza
+que dos planos vecinos nunca se crucen ni se toquen.
+
+Los planos se dibujan sobre el modelo en naranja y **se pueden arrastrar directamente
+con el mouse**: al hacer clic sobre uno, el movimiento del puntero se proyecta sobre
+la normal del plano (se resuelve el punto de la recta de corte más cercano al rayo de
+la cámara). El slider correspondiente se actualiza solo. No se ejecuta CSG mientras se
+arrastra, así que la respuesta es instantánea.
+
+También se puede **inclinar toda la grilla** a cualquier ángulo con los sliders de
+grados. Internamente eso rota el modelo, corta alineado a los ejes y devuelve las
+piezas al sistema original aplicando el cuaternión inverso — geométricamente
+equivalente a inclinar los planos, pero sin tocar el motor de corte. Sirve cuando el
+corte natural de la pieza no es paralelo a ningún eje (una pieza en codo, por ejemplo).
 
 ## Limitaciones a tener en cuenta
 

@@ -30,6 +30,30 @@ export function computeBoundaries(min, max, count) {
 	return boundaries;
 }
 
+// Cuánto se puede correr un plano de corte respecto de su posición equidistante,
+// como fracción del ancho de una rebanada. Con 0.4 dos planos vecinos nunca se
+// cruzan ni se tocan: en el peor caso quedan a 0.2 rebanadas de distancia.
+export const MAX_PLANE_SHIFT = 0.4;
+
+/**
+ * Como computeBoundaries, pero corriendo cada plano interior según `offsets`.
+ * @param {number[]} offsets  un valor por plano interior, en el rango [-1, 1];
+ *                            0 = equidistante, ±1 = corrido al máximo permitido.
+ */
+export function shiftedBoundaries(min, max, count, offsets) {
+	const boundaries = computeBoundaries(min, max, count);
+	if (!offsets || count < 2) return boundaries;
+
+	const slice = (max - min) / count;
+	for (let i = 1; i < count; i++) {
+		const raw = offsets[i - 1];
+		if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+		const clamped = Math.max(-1, Math.min(1, raw));
+		boundaries[i] += clamped * MAX_PLANE_SHIFT * slice;
+	}
+	return boundaries;
+}
+
 /**
  * Genera una grilla densa de posiciones candidatas sobre una cara de corte.
  * Después se filtran las que no caen dentro del sólido y se eligen unas pocas
