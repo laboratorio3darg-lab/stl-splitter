@@ -120,19 +120,52 @@ function bakePiece(geometry, rotated, targetX, targetY) {
 	return { positions: pos, indices, vertexCount: count };
 }
 
-function meshXml({ positions, indices, vertexCount }) {
-	const out = ['   <mesh>', '    <vertices>'];
+// Decimales de las coordenadas. 3 = precisión de micrón, muy por debajo de lo que
+// resuelve cualquier impresora FDM (~0.05 mm). Bajarlo de 6 a 3 recorta como un
+// tercio del tamaño del archivo sin ninguna pérdida práctica.
+const COORD_DECIMALS = 3;
+
+// Cada cuántas líneas se juntan los fragmentos de texto. Sin esto el array crece a
+// millones de strings sueltos y el costo de memoria se dispara.
+const CHUNK_LINES = 4096;
+
+/**
+ * Escribe el <mesh> de una pieza dentro de `parts` (un array de fragmentos de texto).
+ *
+ * NO devuelve un string: en modelos grandes el XML completo supera el largo máximo
+ * de un string de JavaScript (~512 MB) y el navegador tira "Invalid string length".
+ * Acumulando fragmentos y armando después un Blob se esquiva ese límite, porque el
+ * Blob vive fuera del heap de JS.
+ */
+function writeMeshXml(parts, { positions, indices, vertexCount }) {
+	const buffer = [];
+	const flush = () => {
+		if (buffer.length) { parts.push(buffer.join('')); buffer.length = 0; }
+	};
+
+	parts.push('   <mesh>\n    <vertices>\n');
 	for (let i = 0; i < vertexCount; i++) {
-		out.push(
-			`     <vertex x="${positions[i * 3].toFixed(6)}" y="${positions[i * 3 + 1].toFixed(6)}" z="${positions[i * 3 + 2].toFixed(6)}"/>`
+		buffer.push(
+			'     <vertex x="', positions[i * 3].toFixed(COORD_DECIMALS),
+			'" y="', positions[i * 3 + 1].toFixed(COORD_DECIMALS),
+			'" z="', positions[i * 3 + 2].toFixed(COORD_DECIMALS), '"/>\n'
 		);
+		if (buffer.length >= CHUNK_LINES) flush();
 	}
-	out.push('    </vertices>', '    <triangles>');
+	flush();
+
+	parts.push('    </vertices>\n    <triangles>\n');
 	for (let i = 0; i + 2 < indices.length; i += 3) {
-		out.push(`     <triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
+		buffer.push(
+			'     <triangle v1="', indices[i],
+			'" v2="', indices[i + 1],
+			'" v3="', indices[i + 2], '"/>\n'
+		);
+		if (buffer.length >= CHUNK_LINES) flush();
 	}
-	out.push('    </triangles>', '   </mesh>');
-	return out.join('\n');
+	flush();
+
+	parts.push('    </triangles>\n   </mesh>\n');
 }
 
 /**
@@ -148,10 +181,25 @@ function meshXml({ positions, indices, vertexCount }) {
 export async function build3MF(plates, pieces, bed, geometryOf, projectName) {
 	const cols = plateCols(plates.length);
 
-	const objects = [];
+	// El modelo se arma como una lista de fragmentos de texto que después se
+	// convierte en Blob, para no chocar con el largo máximo de un string.
+	const modelParts = [];
 	const buildItems = [];
 	const settingsObjects = [];
 	const plateBlocks = [];
+
+	modelParts.push(
+		'<?xml version="1.0" encoding="UTF-8"?>\n' +
+		'<model unit="millimeter" xml:lang="en-US" ' +
+		'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" ' +
+		'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" ' +
+		'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" ' +
+		'requiredextensions="p">\n' +
+		' <metadata name="Application">STL-Splitter</metadata>\n' +
+		' <metadata name="BambuStudio:3mfVersion">1</metadata>\n' +
+		` <metadata name="Title">${xmlEscape(projectName)}</metadata>\n` +
+		' <resources>\n'
+	);
 
 	let objectId = 2; // Bambu arranca los ids de objeto en 2
 
@@ -168,9 +216,10 @@ export async function build3MF(plates, pieces, bed, geometryOf, projectName) {
 				origin.y + item.y
 			);
 
-			objects.push(
-				`  <object id="${objectId}" p:UUID="${uuid()}" type="model">\n${meshXml(baked)}\n  </object>`
-			);
+			modelParts.push(`  <object id="${objectId}" p:UUID="${uuid()}" type="model">\n`);
+			writeMeshXml(modelParts, baked);
+			modelParts.push('  </object>\n');
+
 			buildItems.push(
 				`  <item objectid="${objectId}" p:UUID="${uuid()}" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>`
 			);
@@ -203,21 +252,15 @@ export async function build3MF(plates, pieces, bed, geometryOf, projectName) {
 		);
 	});
 
-	const modelOpen =
-		'<model unit="millimeter" xml:lang="en-US" ' +
-		'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" ' +
-		'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" ' +
-		'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" ' +
-		'requiredextensions="p">';
-
-	const model =
-		'<?xml version="1.0" encoding="UTF-8"?>\n' + modelOpen + '\n' +
-		' <metadata name="Application">STL-Splitter</metadata>\n' +
-		' <metadata name="BambuStudio:3mfVersion">1</metadata>\n' +
-		` <metadata name="Title">${xmlEscape(projectName)}</metadata>\n` +
-		' <resources>\n' + objects.join('\n') + '\n </resources>\n' +
+	// Cierre del modelo: los <item> del build son pocos y livianos, así que se
+	// pueden juntar sin riesgo.
+	modelParts.push(
+		' </resources>\n' +
 		` <build p:UUID="${uuid()}">\n` + buildItems.join('\n') + '\n </build>\n' +
-		'</model>\n';
+		'</model>\n'
+	);
+
+	const modelBlob = new Blob(modelParts, { type: 'application/xml' });
 
 	const modelSettings =
 		'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' +
@@ -247,7 +290,7 @@ export async function build3MF(plates, pieces, bed, geometryOf, projectName) {
 	const zip = new JSZip();
 	zip.file('[Content_Types].xml', contentTypes);
 	zip.file('_rels/.rels', rels);
-	zip.file('3D/3dmodel.model', model);
+	zip.file('3D/3dmodel.model', modelBlob);
 	zip.file('Metadata/model_settings.config', modelSettings);
 	zip.file('Metadata/slice_info.config', sliceInfo);
 
